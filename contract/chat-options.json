@@ -1,0 +1,24 @@
+{
+  "metadata_keys": {
+    "fresh_thread": "mgate_fresh_thread",
+    "first_token_secs": "mgate_first_token_secs"
+  },
+  "first_token_secs": {
+    "min": 10,
+    "max": 180
+  },
+  "tools_turn": {
+    "total_budget_s": 600,
+    "gateway_failure_code": "TOOL_PROTOCOL_FAILED",
+    "gateway_failure_status": 502
+  },
+  "response_format": {
+    "types": [
+      "json_object",
+      "json_schema"
+    ],
+    "schema_max_chars": 32768,
+    "gateway_failure_code": "RESPONSE_FORMAT_FAILED"
+  },
+  "gateway_chat_total_timeout_s": 660
+}

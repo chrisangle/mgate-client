@@ -1,0 +1,86 @@
+# mgate-client
+
+TypeScript client for the **m-Gate** LLM gateway (an OpenAI-compatible `POST /v1/chat/completions`). It is for models that cannot call tools reliably: **one call, one answer, the caller does the I/O**. The model returns JSON or files as text; this package checks the answer, retries with a corrective note, and turns every gateway failure into one typed error.
+
+- Zero runtime dependencies, no install scripts (Node >= 20, global `fetch`).
+- Each attempt is ONE non-streamed request with ONE user message and a fresh thread; every retry sends the full context again.
+- Never logs or throws the API key, the prompt or the model's reply.
+
+## Install
+
+Pinned by git tag (the tag's commit contains the built `dist/`; no build runs on install):
+
+```
+pnpm add "mgate-client@git+https://github.com/chrisangle/mgate-client.git#v0.2.0"
+```
+
+## Use
+
+```ts
+import { createMgateClient, MgateError } from 'mgate-client'
+
+const mgate = createMgateClient({ baseUrl: 'http://127.0.0.1:48653', apiKey: process.env.MGATE_KEY!, model: 'your-model' })
+
+// one JSON value that must satisfy a JSON Schema (and your own rules)
+const { value, attempts } = await mgate.json<{ title: string }>(
+  [{ role: 'system', content: 'You write episode outlines.' }, { role: 'user', content: 'Outline episode 1.' }],
+  { schema: { type: 'object', required: ['title'], properties: { title: { type: 'string' } } }, check: (v) => (v.title ? [] : ['title is empty']) },
+)
+
+// files, each in a raw envelope: @@write_file <relative path> ... @@end
+const { files, rejected, truncated } = await mgate.files(messages, { accept: (p) => p.startsWith('review/') })
+
+try { await mgate.chat(messages) } catch (e) { if (e instanceof MgateError && e.retryable) { /* try again later */ } }
+```
+
+### API
+
+| Call | Result |
+|---|---|
+| `chat(messages, opts?)` | `{ text, requestId }`: roles passed through, no retries. |
+| `json<T>(messages, { schema, check?, maxAttempts = 3, rejectIdenticalTo? })` | `{ value, text, attempts }`. Retried when the reply is cut, refused, not JSON, fails the schema, fails `check`, or is identical to an earlier reply. |
+| `files(messages, { maxAttempts = 3, accept?, rejectIdenticalTo? })` | `{ files, rejected, text, attempts, truncated }`. A file counts as COMPLETE only with its own `@@end`; complete files survive a cut reply (`truncated: true`). Unsafe paths (absolute, `..`, backslashes, control characters, > 300 chars) and paths refused by `accept` land in `rejected`. |
+
+Options: `baseUrl`, `apiKey`, `model` (all required), `fetch?`, `timeoutMs` (per attempt, default 600 000), `totalTimeoutMs` (all attempts, default `maxAttempts x timeoutMs`), `firstTokenSecs` (10..180, default 180). Per call: `signal?`, `onAttempt?` (one event per attempt with `attempt`, `maxAttempts`, `ms`, `reason?`, `requestId?`; never any content: use it to count real usage).
+
+`messages` are `{ role: 'system' | 'user' | 'assistant', content }`. For `json` and `files` the package merges them into one user message: system messages as a briefing "written by me", earlier turns as a transcript, the last user message as the request, plus the format instructions.
+
+### Errors
+
+`MgateError { code, retryable, status?, requestId?, retryAfterMs?, attempts? }`
+
+| Gateway answer | `code` | `retryable` |
+|---|---|---|
+| 400, 404 | `bad_request` | no |
+| 401, 403, 502 `PROVIDER_AUTH` | `auth` | no |
+| 429 `QUOTA_EXHAUSTED` | `quota_exhausted` | no |
+| 429 (queue full) | `rate_limited` (`retryAfterMs` from `Retry-After`) | yes |
+| 502 `TOOL_PROTOCOL_FAILED` / `RESPONSE_FORMAT_FAILED` | `tool_protocol_failed` | yes |
+| 504, `timeoutMs` / `totalTimeoutMs` reached | `timeout` | yes (no after `totalTimeoutMs`) |
+| other 5xx | `upstream_error` | yes |
+| network failure | `network` | yes |
+| reply cut / refused / not parsable (client side) | `truncated` / `refused` / `invalid_output` | no after the attempts are used |
+
+If every attempt fails with the same code that code is thrown, otherwise `invalid_output`. The message is the gateway's own sentence or a fixed sentence of this package, with the key and any bearer token redacted.
+
+### What a request looks like
+
+`POST {baseUrl}/v1/chat/completions` with `Authorization: Bearer <apiKey>`, `X-Request-Id: <uuid>` and the body `{ model, stream: false, messages: [<one user message>], metadata: { mgate_fresh_thread: "true", mgate_first_token_secs: "180" } }`. Nothing else is sent (no `tools`, no `response_format`).
+
+## Testing without a gateway
+
+```ts
+import { startFakeMgate, assertContractRequest } from 'mgate-client/testing'
+const fake = await startFakeMgate([{ reply: '@@write_file a.json\n{"a":1}\n@@end' }, { http: 502, code: 'TOOL_PROTOCOL_FAILED' }])
+// point createMgateClient({ baseUrl: fake.url, ... }) at it; fake.requests holds what was sent (never the key); assertContractRequest(fake.requests[0])
+await fake.close()
+```
+Steps: `{ reply, delayMs? }`, `{ http, code?, message?, headers?, delayMs? }`, `{ hang: true }`, `{ sseError }` (what a streaming client would see).
+
+## Development
+
+`pnpm run check` (typecheck + tests), `pnpm run build`. `contract/chat-options.json` is the part of the gateway contract this client depends on (limits, metadata keys, failure codes); `pnpm run sync:contract` refreshes it and the gateway's own tests fail when it drifts. Release: set `version`, `scripts/release.sh vX.Y.Z` (checks, build, tag on a commit that contains `dist/`), `git push origin main vX.Y.Z`.
+
+## License
+
+All rights reserved (see `LICENSE`): the source is public for reference; no permission to use or redistribute it is granted without the owner's written permission.
