@@ -36,7 +36,7 @@ export function jsonPrompt(messages: Msg[], schema: object, hint?: string): stri
   ].join('\n')
 }
 
-export function filesPrompt(messages: Msg[], hint?: string): string {
+export function filesPrompt(messages: Msg[], hint?: string, allowText = false): string {
   return [
     'I am a program that saves your reply as files. Below are the material and my request.',
     '',
@@ -45,6 +45,7 @@ export function filesPrompt(messages: Msg[], hint?: string): string {
     '<the raw content of the file, exactly as it must be saved: not escaped, not inside a code block>',
     '@@end',
     `You may write one short sentence before the first envelope; nothing after the last @@end. ${NO_CLAIMS}`,
+    ...(allowText ? ['If my request needs no file (you only have a question for me, or a short closing sentence), reply with plain text and no envelope.'] : []),
     '',
     renderMaterial(messages),
     ...(hint ? ['', hint] : []),
@@ -53,8 +54,8 @@ export function filesPrompt(messages: Msg[], hint?: string): string {
 
 const NOTE = '[Note from my program] '
 
-export function hintFor(reason: AttemptReason, detail = '', kind: 'json' | 'files' = 'json'): string | undefined {
-  const reply = kind === 'json' ? 'ONE fenced json block' : 'the file envelopes (@@write_file … @@end)'
+export function hintFor(reason: AttemptReason, detail = '', kind: 'json' | 'files' = 'json', allowText = false): string | undefined {
+  const reply = kind === 'json' ? 'ONE fenced json block' : allowText ? 'the file envelopes (@@write_file … @@end), or plain text when no file is needed' : 'the file envelopes (@@write_file … @@end)'
   switch (reason) {
     case 'truncated':
       return NOTE + `Your previous reply was cut off (output length is limited). Reply again with ONLY ${reply}; ${kind === 'files' ? 'put only ONE file in the reply and keep its content compact' : 'keep it compact'}.`

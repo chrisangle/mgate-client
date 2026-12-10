@@ -78,6 +78,7 @@ export function createMgateClient(o: MgateClientOptions) {
     opts: CallOptions & { maxAttempts?: number },
     build: (hint: string | undefined) => Msg[],
     evaluate: (text: string) => Outcome<T>,
+    allowText = false,
   ): Promise<{ value: T; text: string; attempts: number }> {
     const max = Math.min(Math.max(opts.maxAttempts ?? DEFAULTS.maxAttempts, 1), MAX_ATTEMPTS_CAP)
     const deadline = Date.now() + (o.totalTimeoutMs ?? max * timeoutMs)
@@ -112,7 +113,7 @@ export function createMgateClient(o: MgateClientOptions) {
       }
       reasons.push(out.reason)
       emit({ reason: out.reason, ...(requestId ? { requestId } : {}) })
-      hint = hintFor(out.reason, out.detail, kind)
+      hint = hintFor(out.reason, out.detail, kind, allowText)
     }
     const same = reasons.length > 0 && reasons.every((r) => r === reasons[0])
     const code: MgateErrorCode = same && isErrorCode(reasons[0]) ? reasons[0] : 'invalid_output'
@@ -153,16 +154,24 @@ export function createMgateClient(o: MgateClientOptions) {
     /** One call that must return files in the `@@write_file` envelope; files that are COMPLETE survive a cut reply. */
     async files(messages: Msg[], opts: FilesOptions = {}): Promise<FilesResult> {
       const previous = new Set((opts.rejectIdenticalTo ?? []).map((s) => s.trim()))
-      const r = await attempts<Omit<FilesResult, 'attempts' | 'text'>>('files', opts, (hint) => [{ role: 'user', content: filesPrompt(messages, hint) }], (text) => {
+      const allowText = opts.allowText === true
+      const r = await attempts<Omit<FilesResult, 'attempts' | 'text'>>('files', opts, (hint) => [{ role: 'user', content: filesPrompt(messages, hint, allowText) }], (text) => {
         const pe = parseEnvelope(text, opts.accept)
-        if (!pe.hasEnvelope) return looksRefused(text) ? { ok: false, reason: 'refused' } : { ok: false, reason: 'invalid_output', detail: 'no @@write_file envelope found' }
+        if (!pe.hasEnvelope) {
+          if (looksRefused(text)) return { ok: false, reason: 'refused' }
+          if (allowText) {
+            if (/^[ \t]*@@(?:write_file|end)\b/m.test(text)) return { ok: false, reason: 'invalid_output', detail: 'a @@write_file header without a path, or a stray @@end' }
+            return { ok: true, value: { files: [], rejected: [], truncated: false } }       // a plain-text answer: the caller reads `text`
+          }
+          return { ok: false, reason: 'invalid_output', detail: 'no @@write_file envelope found' }
+        }
         if (pe.files.length === 0) {
           if (pe.incomplete.length) return { ok: false, reason: 'truncated' }
           return { ok: false, reason: 'invalid_output', detail: `every path was refused (${pe.rejected.slice(0, 5).join(', ')}); use relative paths only` }
         }
         if (previous.size && pe.files.every((f) => previous.has(f.content.trim()))) return { ok: false, reason: 'identical_to_previous' }
         return { ok: true, value: { files: pe.files, rejected: pe.rejected, truncated: pe.incomplete.length > 0 } }
-      })
+      }, allowText)
       return { ...r.value, text: parseEnvelope(r.text, opts.accept).text, attempts: r.attempts }       // `text` = what is OUTSIDE the envelopes
     },
   }

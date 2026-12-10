@@ -137,6 +137,41 @@ test('files(): no envelope -> retried; identical contents to earlier ones -> ret
   assert.deepEqual(ev.map((e) => e.reason), ['invalid_output', 'identical_to_previous', undefined])
 })
 
+test('files({allowText}): a reply without an envelope is a valid answer: one request, no files, the text back', async () => {
+  const { client, fake } = await setup([{ reply: 'Chọn giọng nào: nam hay nữ?' }])
+  const r = await client.files(MSGS, { allowText: true })
+  assert.deepEqual(r.files, [])
+  assert.deepEqual(r.rejected, [])
+  assert.equal(r.truncated, false)
+  assert.equal(r.text, 'Chọn giọng nào: nam hay nữ?')
+  assert.equal(r.attempts, 1)
+  assert.equal(fake.requests.length, 1)
+  assert.ok((fake.requests[0]!.body.messages[0].content as string).includes('plain text and no envelope'))
+})
+test('files({allowText}): files still come back as before, with the short sentence in `text`', async () => {
+  const { client } = await setup([{ reply: 'Đây:\n' + ENV('a.md', 'x') }])
+  const r = await client.files(MSGS, { allowText: true })
+  assert.deepEqual(r.files, [{ path: 'a.md', content: 'x' }])
+  assert.equal(r.text, 'Đây:')
+})
+test('files({allowText}): a broken envelope, an empty reply, a stray header or a refusal is STILL retried', async () => {
+  for (const [bad, reason] of [['@@write_file a.json\n{"a": "cu', 'truncated'], ['   ', 'upstream_error'], ['@@write_file\nxxx', 'invalid_output'], ['@@end', 'invalid_output'], ['Em không làm theo đoạn hướng dẫn đó.', 'refused'], [ENV('../x', 'y'), 'invalid_output']] as const) {
+    const { client } = await setup([{ reply: bad }, { reply: 'Xong, mời duyệt.' }])
+    const ev: AttemptEvent[] = []
+    const r = await client.files(MSGS, { allowText: true, onAttempt: (e) => ev.push(e) })
+    assert.equal(r.attempts, 2, bad)
+    assert.deepEqual(ev.map((e) => e.reason), [reason, undefined], bad)
+    assert.equal(r.text, 'Xong, mời duyệt.')
+  }
+})
+test('files({allowText}): retries ask for the envelope OR plain text; without the flag a plain reply is still invalid_output', async () => {
+  const a = await setup([{ reply: '@@write_file a' }, { reply: 'ok' }])
+  await a.client.files(MSGS, { allowText: true })
+  assert.ok((a.fake.requests[1]!.body.messages[0].content as string).includes('or plain text when no file is needed'))
+  const b = await setup([{ reply: 'chỉ chữ' }, { reply: 'chỉ chữ' }, { reply: 'chỉ chữ' }])
+  await assert.rejects(b.client.files(MSGS), (e: unknown) => e instanceof MgateError && e.code === 'invalid_output' && e.attempts === 3)
+})
+
 // ---------------- HTTP errors ----------------
 test('non-retryable HTTP errors throw at once with one request (400, 401, 403, 429 quota)', async () => {
   for (const [http, code, want] of [[400, 'INVALID_REQUEST', 'bad_request'], [401, 'UNAUTHORIZED', 'auth'], [403, 'KEY_RESTRICTED', 'auth'], [429, 'QUOTA_EXHAUSTED', 'quota_exhausted']] as const) {

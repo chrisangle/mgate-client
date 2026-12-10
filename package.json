@@ -1,6 +1,6 @@
 {
   "name": "mgate-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TypeScript client for the m-Gate LLM gateway: schema-checked JSON and file output with retries, for models that cannot call tools reliably",
   "type": "module",
   "license": "UNLICENSED",

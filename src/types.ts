@@ -50,6 +50,11 @@ export interface FilesOptions extends CallOptions {
   accept?: (path: string) => boolean
   /** earlier file CONTENTS: a reply whose files are all identical to them is retried */
   rejectIdenticalTo?: string[]
+  /**
+   * A reply WITHOUT any envelope is a valid answer (a question, a closing sentence): `files` is empty and `text` holds the reply.
+   * Still retried: a broken envelope (cut, missing @@end, every path refused), a stray @@write_file/@@end line, a reply that declines the format (an empty reply is already a retryable upstream_error).
+   */
+  allowText?: boolean
 }
 
 export interface ChatResult { text: string; requestId: string; usage?: { input: number; output: number; estimated: true } }
