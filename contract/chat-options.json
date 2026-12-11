@@ -20,5 +20,13 @@
     "schema_max_chars": 32768,
     "gateway_failure_code": "RESPONSE_FORMAT_FAILED"
   },
+  "context_files": {
+    "max_files": 4,
+    "max_file_bytes": 5242880,
+    "mime_types": [
+      "text/plain",
+      "text/markdown"
+    ]
+  },
   "gateway_chat_total_timeout_s": 660
 }

@@ -3,13 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { parseEnvelope } from './envelope.js'
 import { errorFromGateway, MgateError, type AttemptReason, type MgateErrorCode } from './errors.js'
 import { extractJson } from './extract.js'
-import { filesPrompt, hintFor, jsonPrompt, looksRefused } from './prompt.js'
+import { filesPrompt, filesPromptDirect, hintFor, jsonPrompt, jsonPromptDirect, lastRequest, looksRefused, renderAttachment } from './prompt.js'
 import { checkSchema } from './schema.js'
-import type { AttemptEvent, CallOptions, ChatResult, FilesOptions, FilesResult, JsonOptions, JsonResult, MgateClientOptions, Msg } from './types.js'
+import type { AttemptEvent, CallOptions, ChatResult, DeliveryOptions, FilesOptions, FilesResult, JsonOptions, JsonResult, MgateClientOptions, Msg } from './types.js'
 
 const DEFAULTS = { timeoutMs: 600_000, firstTokenSecs: 180, maxAttempts: 3 }
 const MAX_ATTEMPTS_CAP = 5
 const MAX_RETRY_WAIT_MS = 30_000
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024        // contract: context_files.max_file_bytes
+
+/** One request: the text of the user message, an optional attached file, and how the thread is handled. */
+interface Turn { text: string; file?: string; previous?: string; thread?: boolean }
 
 const realSleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -29,13 +33,33 @@ export function createMgateClient(o: MgateClientOptions) {
   const timeoutMs = o.timeoutMs ?? DEFAULTS.timeoutMs
   const firstTokenSecs = o.firstTokenSecs ?? DEFAULTS.firstTokenSecs
   if (!Number.isInteger(firstTokenSecs) || firstTokenSecs < 10 || firstTokenSecs > 180) throw new MgateError('bad_request', 'firstTokenSecs must be an integer 10..180.')
-  const url = o.baseUrl.replace(/\/+$/, '') + '/v1/chat/completions'
+  const base = o.baseUrl.replace(/\/+$/, '')
+  const url = base + '/v1/chat/completions'
+  const responsesUrl = base + '/v1/responses'
   const secrets = [o.apiKey]
 
   /** ONE request. Everything that is not a good answer is thrown as a MgateError (never carrying the key, the prompt or the reply). */
-  async function requestOnce(messages: Msg[], timeout: number, signal?: AbortSignal): Promise<{ text: string; requestId: string }> {
+  async function requestOnce(turn: Turn | Msg[], timeout: number, signal?: AbortSignal): Promise<{ text: string; requestId: string; responseId?: string }> {
     const requestId = randomUUID()
-    const body = { model, stream: false, messages, metadata: { mgate_fresh_thread: 'true', mgate_first_token_secs: String(firstTokenSecs) } }
+    const t: Turn | null = Array.isArray(turn) ? null : turn
+    const viaResponses = !!t && (t.previous !== undefined || t.thread === true)
+    const fileData = t?.file !== undefined ? `data:text/markdown;base64,${Buffer.from(t.file, 'utf8').toString('base64')}` : undefined
+    const metadata = { mgate_fresh_thread: 'true', mgate_first_token_secs: String(firstTokenSecs) }
+    let body: Record<string, unknown>
+    if (viaResponses && t) {
+      body = {
+        model,
+        input: [{ role: 'user', content: [{ type: 'input_text', text: t.text }, ...(fileData ? [{ type: 'input_file', filename: 'material.md', file_data: fileData }] : [])] }],
+        ...(t.previous !== undefined ? { previous_response_id: t.previous } : {}),
+        store: true,
+        metadata: { mgate_first_token_secs: String(firstTokenSecs) },
+      }
+    } else if (t) {
+      const content = fileData ? [{ type: 'text', text: t.text }, { type: 'file', file: { filename: 'material.md', file_data: fileData } }] : t.text
+      body = { model, stream: false, messages: [{ role: 'user', content }], metadata }
+    } else {
+      body = { model, stream: false, messages: turn as Msg[], metadata }
+    }
     const ac = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; ac.abort() }, timeout)
@@ -46,7 +70,7 @@ export function createMgateClient(o: MgateClientOptions) {
       let res: Response
       let raw: string
       try {
-        res = await fetchFn(url, {
+        res = await fetchFn(viaResponses ? responsesUrl : url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}`, 'x-request-id': requestId },
           body: JSON.stringify(body),
@@ -61,11 +85,11 @@ export function createMgateClient(o: MgateClientOptions) {
       let parsed: unknown
       try { parsed = JSON.parse(raw) } catch { parsed = undefined }
       if (!res.ok) throw errorFromGateway(res.status, parsed, { retryAfter: res.headers.get('retry-after'), requestId, secrets })
-      const p = parsed as { error?: unknown; choices?: Array<{ message?: { content?: unknown } }> } | undefined
+      const p = parsed as { error?: unknown; id?: unknown; choices?: Array<{ message?: { content?: unknown } }>; output?: Array<{ content?: Array<{ text?: unknown }> }> } | undefined
       if (p?.error) throw errorFromGateway(502, parsed, { requestId, secrets })
-      const content = p?.choices?.[0]?.message?.content
+      const content = viaResponses ? p?.output?.[0]?.content?.[0]?.text : p?.choices?.[0]?.message?.content
       if (typeof content !== 'string' || !content.trim()) throw new MgateError('upstream_error', 'm-Gate returned an empty answer.', { retryable: true, status: res.status, requestId })
-      return { text: content, requestId }
+      return { text: content, requestId, ...(viaResponses && typeof p?.id === 'string' ? { responseId: p.id } : {}) }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
@@ -76,10 +100,10 @@ export function createMgateClient(o: MgateClientOptions) {
   async function attempts<T>(
     kind: 'json' | 'files',
     opts: CallOptions & { maxAttempts?: number },
-    build: (hint: string | undefined) => Msg[],
+    build: (hint: string | undefined) => Turn,
     evaluate: (text: string) => Outcome<T>,
     allowText = false,
-  ): Promise<{ value: T; text: string; attempts: number }> {
+  ): Promise<{ value: T; text: string; attempts: number; responseId?: string }> {
     const max = Math.min(Math.max(opts.maxAttempts ?? DEFAULTS.maxAttempts, 1), MAX_ATTEMPTS_CAP)
     const deadline = Date.now() + (o.totalTimeoutMs ?? max * timeoutMs)
     const reasons: AttemptReason[] = []
@@ -92,10 +116,12 @@ export function createMgateClient(o: MgateClientOptions) {
       const emit = (e: Partial<AttemptEvent>) => opts.onAttempt?.({ attempt: n, maxAttempts: max, ms: Date.now() - t0, ...e } as AttemptEvent)
       let text: string
       let requestId: string | undefined
+      let responseId: string | undefined
       try {
         const r = await requestOnce(build(hint), Math.min(timeoutMs, remaining), opts.signal)
         text = r.text
         requestId = r.requestId
+        responseId = r.responseId
       } catch (e) {
         if (!(e instanceof MgateError)) throw e
         last = e
@@ -109,7 +135,7 @@ export function createMgateClient(o: MgateClientOptions) {
       const out = evaluate(text)
       if (out.ok) {
         emit({ ...(requestId ? { requestId } : {}) })
-        return { value: out.value, text, attempts: n }
+        return { value: out.value, text, attempts: n, ...(responseId ? { responseId } : {}) }
       }
       reasons.push(out.reason)
       emit({ reason: out.reason, ...(requestId ? { requestId } : {}) })
@@ -118,6 +144,29 @@ export function createMgateClient(o: MgateClientOptions) {
     const same = reasons.length > 0 && reasons.every((r) => r === reasons[0])
     const code: MgateErrorCode = same && isErrorCode(reasons[0]) ? reasons[0] : 'invalid_output'
     throw new MgateError(code, `m-Gate did not produce a usable answer after ${max} attempts (${[...new Set(reasons)].join(', ')}).`, { retryable: false, attempts: max, ...(last?.status ? { status: last.status } : {}) })
+  }
+
+  /** How the material of a json()/files() call is delivered (see DeliveryOptions): pasted (default), attached as a file, and/or into a continued thread. */
+  function turnBuilder(messages: Msg[], d: DeliveryOptions, pasted: (hint: string | undefined) => string, direct: (request: string, mode: 'attached' | 'continued' | 'none', hint: string | undefined) => string) {
+    if (d.previous !== undefined) {
+      if (typeof d.previous !== 'string' || !d.previous) throw new MgateError('bad_request', 'previous must be the responseId of an earlier result.')
+      const request = lastRequest(messages)
+      return (hint: string | undefined): Turn => ({ text: direct(request, 'continued', hint), previous: d.previous as string })
+    }
+    const thread = d.thread === true
+    if (d.attach) {
+      const material = renderAttachment(messages)
+      if (material) {
+        if (Buffer.byteLength(material, 'utf8') > MAX_ATTACHMENT_BYTES) throw new MgateError('bad_request', 'The attached material is larger than 5 MiB.')
+        const request = lastRequest(messages)
+        return (hint: string | undefined): Turn => ({ text: direct(request, 'attached', hint), file: material, ...(thread ? { thread: true } : {}) })
+      }
+    }
+    if (thread) {
+      const request = lastRequest(messages)
+      return (hint: string | undefined): Turn => ({ text: direct(request, 'none', hint), thread: true })
+    }
+    return (hint: string | undefined): Turn => ({ text: pasted(hint) })
   }
 
   return {
@@ -137,7 +186,8 @@ export function createMgateClient(o: MgateClientOptions) {
     /** One call that must return JSON satisfying `schema` (and `check`), retried with a corrective note. */
     async json<T = unknown>(messages: Msg[], opts: JsonOptions<T>): Promise<JsonResult<T>> {
       const previous = (opts.rejectIdenticalTo ?? []).map((s) => s.trim())
-      const r = await attempts<T>('json', opts, (hint) => [{ role: 'user', content: jsonPrompt(messages, opts.schema, hint) }], (text): Outcome<T> => {
+      const build = turnBuilder(messages, opts, (hint) => jsonPrompt(messages, opts.schema, hint), (request, mode, hint) => jsonPromptDirect(request, opts.schema, mode, hint))
+      const r = await attempts<T>('json', opts, build, (text): Outcome<T> => {
         if (previous.includes(text.trim())) return { ok: false, reason: 'identical_to_previous' }
         const ex = extractJson(text)
         if (ex.status === 'truncated') return { ok: false, reason: 'truncated' }
@@ -148,14 +198,15 @@ export function createMgateClient(o: MgateClientOptions) {
         if (problems.length) return { ok: false, reason: 'check_failed', detail: problems.slice(0, 8).map((p) => `- ${p}`).join('\n') }
         return { ok: true, value: sc.value as T }
       })
-      return { value: r.value, text: r.text, attempts: r.attempts }
+      return { value: r.value, text: r.text, attempts: r.attempts, ...(r.responseId ? { responseId: r.responseId } : {}) }
     },
 
     /** One call that must return files in the `@@write_file` envelope; files that are COMPLETE survive a cut reply. */
     async files(messages: Msg[], opts: FilesOptions = {}): Promise<FilesResult> {
       const previous = new Set((opts.rejectIdenticalTo ?? []).map((s) => s.trim()))
       const allowText = opts.allowText === true
-      const r = await attempts<Omit<FilesResult, 'attempts' | 'text'>>('files', opts, (hint) => [{ role: 'user', content: filesPrompt(messages, hint, allowText) }], (text) => {
+      const build = turnBuilder(messages, opts, (hint) => filesPrompt(messages, hint, allowText), (request, mode, hint) => filesPromptDirect(request, mode, hint, allowText))
+      const r = await attempts<Omit<FilesResult, 'attempts' | 'text'>>('files', opts, build, (text) => {
         const pe = parseEnvelope(text, opts.accept)
         if (!pe.hasEnvelope) {
           if (looksRefused(text)) return { ok: false, reason: 'refused' }
@@ -173,7 +224,7 @@ export function createMgateClient(o: MgateClientOptions) {
         if (previous.size && pe.files.every((f) => previous.has(f.content.trim()))) return { ok: false, reason: 'identical_to_previous' }
         return { ok: true, value: { files: pe.files, rejected: pe.rejected, truncated: pe.incomplete.length > 0 } }
       }, allowText)
-      return { ...r.value, text: parseEnvelope(r.text, opts.accept).text, attempts: r.attempts }       // `text` = what is OUTSIDE the envelopes
+      return { ...r.value, text: parseEnvelope(r.text, opts.accept).text, attempts: r.attempts, ...(r.responseId ? { responseId: r.responseId } : {}) }       // `text` = what is OUTSIDE the envelopes
     },
   }
 }

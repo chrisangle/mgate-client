@@ -78,3 +78,72 @@ export function hintFor(reason: AttemptReason, detail = '', kind: 'json' | 'file
 export function looksRefused(text: string): boolean {
   return /(không (?:thể )?(?:làm|chạy|đi|tuân) theo|won'?t follow|will not follow|prompt[- ]?injection|hướng dẫn chèn vào|injected (?:instruction|text))/i.test(text)
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Attached material / continued thread
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** system messages + earlier turns as one markdown document (what `attach` sends as a file); '' when there is nothing but the request. */
+export function renderAttachment(messages: Msg[]): string {
+  const system = messages.filter((m) => m.role === 'system').map((m) => m.content.trim()).filter(Boolean)
+  const rest = messages.filter((m) => m.role !== 'system')
+  let lastUser = -1
+  for (let i = rest.length - 1; i >= 0; i--) if (rest[i]?.role === 'user') { lastUser = i; break }
+  const turns = (lastUser === -1 ? rest : [...rest.slice(0, lastUser), ...rest.slice(lastUser + 1)]).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}:\n${m.content.trim()}`)
+  const parts: string[] = []
+  if (system.length) parts.push('# Briefing\n\n' + system.join('\n\n'))
+  if (turns.length) parts.push('# Conversation so far\n\n' + turns.join('\n\n'))
+  return parts.join('\n\n')
+}
+
+/** the last user message (the request); 'Continue.' when there is none */
+export function lastRequest(messages: Msg[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === 'user') return (messages[i]?.content ?? '').trim()
+  return 'Continue.'
+}
+
+const ENVELOPE_HOW = [
+  "How I'd like the answer: I copy your reply straight into a folder, so write each file like this (the file's content exactly as it should be saved, no code fence around it):",
+  '',
+  '@@write_file <relative path>',
+  '<the content of the file>',
+  '@@end',
+  '',
+  'One short sentence before the first file is fine; please add nothing after the last @@end.',
+]
+
+/** `attached`: the material is an attached file ("the attached file"); `continued`: it was attached earlier in this thread. Neither ⇒ nothing is said about files. */
+export function filesPromptDirect(request: string, mode: 'attached' | 'continued' | 'none', hint?: string, allowText = false): string {
+  const intro = mode === 'attached'
+    ? "Hi! I'd like your help with a job. The attached file has the background (the briefing and the earlier conversation); my request is below."
+    : mode === 'continued' ? "Here is my next request for this job (the file I attached earlier still applies)." : "Hi! I'd like your help with a job. My request is below."
+  return [
+    intro,
+    '',
+    'My request:',
+    request,
+    '',
+    ...ENVELOPE_HOW,
+    ...(allowText ? ['', 'If my request needs no file (you only have a question for me, or a short closing sentence), reply with plain text and no envelope.'] : []),
+    ...(hint ? ['', hint] : []),
+  ].join('\n')
+}
+
+export function jsonPromptDirect(request: string, schema: object, mode: 'attached' | 'continued' | 'none', hint?: string): string {
+  const intro = mode === 'attached'
+    ? "Hi! I'd like your help with a job. The attached file has the background (the briefing and the earlier conversation); my request is below."
+    : mode === 'continued' ? "Here is my next request for this job (the file I attached earlier still applies)." : "Hi! I'd like your help with a job. My request is below."
+  return [
+    intro,
+    '',
+    'My request:',
+    request,
+    '',
+    `How I'd like the answer: reply with exactly ONE fenced \`\`\`json block that holds a single JSON value conforming to the JSON Schema below, and nothing else. ${NO_CLAIMS}`,
+    '',
+    'JSON Schema:',
+    JSON.stringify(schema),
+    ...(hint ? ['', hint] : []),
+  ].join('\n')
+}

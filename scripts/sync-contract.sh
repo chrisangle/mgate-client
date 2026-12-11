@@ -11,6 +11,7 @@ const out = {
   first_token_secs: { min: c.first_token_secs.min, max: c.first_token_secs.max },
   tools_turn: { total_budget_s: c.tools_turn.total_budget_s, gateway_failure_code: c.tools_turn.gateway_failure_code, gateway_failure_status: c.tools_turn.gateway_failure_status },
   response_format: { types: c.response_format.types, schema_max_chars: c.response_format.schema_max_chars, gateway_failure_code: c.response_format.gateway_failure_code },
+  context_files: { max_files: c.context_files.max_files, max_file_bytes: c.context_files.max_file_bytes, mime_types: c.context_files.mime_types },
   gateway_chat_total_timeout_s: c.gateway_chat_total_timeout_s,
 };
 fs.writeFileSync("contract/chat-options.json", JSON.stringify(out, null, 2) + "\n");' "$SRC"

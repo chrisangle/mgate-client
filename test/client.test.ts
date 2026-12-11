@@ -172,6 +172,72 @@ test('files({allowText}): retries ask for the envelope OR plain text; without th
   await assert.rejects(b.client.files(MSGS), (e: unknown) => e instanceof MgateError && e.code === 'invalid_output' && e.attempts === 3)
 })
 
+// ---------------- attach / thread / previous (v0.4.0) ----------------
+const decodeFile = (req: any) => Buffer.from(String(req.body.messages?.[0]?.content?.[1]?.file?.file_data ?? req.body.input?.[0]?.content?.[1]?.file_data).split(',')[1] ?? '', 'base64').toString('utf8')
+
+test('files({attach}): the material goes as ONE attached markdown file, the message keeps only the request + format; one request', async () => {
+  const { client, fake } = await setup([{ reply: ENV('a.md', 'x') }])
+  const r = await client.files(MSGS, { attach: true })
+  assert.deepEqual(r.files, [{ path: 'a.md', content: 'x' }])
+  assert.equal(r.responseId, undefined)
+  assertContractRequest(fake.requests[0]!, { kind: 'attached' })
+  const text: string = fake.requests[0]!.body.messages[0].content[0].text
+  assert.ok(text.includes('Write episode 1 of MY SERIES') && text.includes('@@write_file') && !text.includes('SKILL TEXT') && !text.includes('FORMAT (strict)'))
+  const file = decodeFile(fake.requests[0])
+  assert.ok(file.includes('SKILL TEXT') && file.startsWith('# Briefing'))
+})
+test('files({attach, thread}): goes through /v1/responses, the result carries responseId', async () => {
+  const { client, fake } = await setup([{ reply: ENV('a.md', 'x') }])
+  const r = await client.files(MSGS, { attach: true, thread: true })
+  assert.equal(r.responseId, 'resp_fake_1')
+  assertContractRequest(fake.requests[0]!, { kind: 'responses' })
+  assert.ok(decodeFile(fake.requests[0]).includes('SKILL TEXT'))
+  assert.equal('previous_response_id' in fake.requests[0]!.body, false)
+})
+test('files({previous}): continues THAT thread; only the last user message is sent (system and history are ignored), no file', async () => {
+  const { client, fake } = await setup([{ reply: ENV('a.md', 'y') }])
+  const msgs = [{ role: 'system' as const, content: 'SKILL TEXT' }, { role: 'user' as const, content: 'EARLIER-TURN-ZZ' }, { role: 'assistant' as const, content: 'done' }, { role: 'user' as const, content: 'Change the title to X' }]
+  const r = await client.files(msgs, { previous: 'resp_abc' })
+  assertContractRequest(fake.requests[0]!, { kind: 'responses' })
+  const b = fake.requests[0]!.body
+  assert.equal(b.previous_response_id, 'resp_abc')
+  assert.equal(b.input[0].content.length, 1)
+  assert.ok(b.input[0].content[0].text.includes('Change the title to X') && !b.input[0].content[0].text.includes('SKILL TEXT') && !b.input[0].content[0].text.includes('EARLIER-TURN-ZZ'))
+  assert.equal(r.responseId, 'resp_fake_1')
+})
+test('files({previous}): every retry continues the SAME previous id (never the id of a failed attempt)', async () => {
+  const { client, fake } = await setup([{ reply: 'no envelope here' }, { reply: ENV('a.md', 'z') }])
+  const r = await client.files(MSGS, { previous: 'resp_abc' })
+  assert.equal(r.attempts, 2)
+  assert.deepEqual(fake.requests.map((q) => q.body.previous_response_id), ['resp_abc', 'resp_abc'])
+  assert.ok(fake.requests[1]!.body.input[0].content[0].text.includes('[Note from my program]'))
+})
+test('a thread the gateway cannot continue is thread_lost: not retryable, one request', async () => {
+  const { client, fake } = await setup([{ http: 404, code: 'PREVIOUS_RESPONSE_NOT_FOUND' }])
+  await assert.rejects(client.files(MSGS, { previous: 'resp_bad' }), (e: unknown) => e instanceof MgateError && e.code === 'thread_lost' && e.retryable === false && e.status === 404 && e.attempts === 1)
+  assert.equal(fake.requests.length, 1)
+})
+test('attach with nothing but a request falls back to the pasted single message (nothing to attach)', async () => {
+  const { client, fake } = await setup([{ reply: ENV('a.md', 'x') }])
+  await client.files([{ role: 'user', content: 'just this' }], { attach: true })
+  assertContractRequest(fake.requests[0]!)
+})
+test('material over 5 MiB is refused before any request; empty previous is refused', async () => {
+  const { client, fake } = await setup([])
+  const big = [{ role: 'system' as const, content: 'x'.repeat(5 * 1024 * 1024 + 1) }, { role: 'user' as const, content: 'go' }]
+  await assert.rejects(client.files(big, { attach: true }), (e: unknown) => e instanceof MgateError && e.code === 'bad_request')
+  await assert.rejects(client.files(MSGS, { previous: '' }), (e: unknown) => e instanceof MgateError && e.code === 'bad_request')
+  assert.equal(fake.requests.length, 0)
+})
+test('json({attach, thread}): schema is still checked; result carries responseId', async () => {
+  const { client, fake } = await setup([{ reply: '```json\n' + JSON.stringify(GOOD) + '\n```' }])
+  const r = await client.json(MSGS, { schema: SCHEMA, attach: true, thread: true })
+  assert.deepEqual(r.value, GOOD)
+  assert.equal(r.responseId, 'resp_fake_1')
+  assertContractRequest(fake.requests[0]!, { kind: 'responses' })
+  assert.ok(fake.requests[0]!.body.input[0].content[0].text.includes('"required":["title","scenes"]'))
+})
+
 // ---------------- HTTP errors ----------------
 test('non-retryable HTTP errors throw at once with one request (400, 401, 403, 429 quota)', async () => {
   for (const [http, code, want] of [[400, 'INVALID_REQUEST', 'bad_request'], [401, 'UNAUTHORIZED', 'auth'], [403, 'KEY_RESTRICTED', 'auth'], [429, 'QUOTA_EXHAUSTED', 'quota_exhausted']] as const) {

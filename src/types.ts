@@ -34,7 +34,23 @@ export interface CallOptions {
   onAttempt?: (e: AttemptEvent) => void
 }
 
-export interface JsonOptions<T> extends CallOptions {
+/** How the material reaches the model (files() and json()). Default: ONE pasted user message on a fresh thread (v0.3 behaviour). */
+export interface DeliveryOptions {
+  /**
+   * Send the material (system messages + earlier turns) as an ATTACHED markdown file; the message keeps only the request and the format instructions.
+   * Measured: long pasted material is refused or cut far more often than the same text attached. Max 5 MiB (`bad_request` above that); ignored when there is no material.
+   */
+  attach?: boolean
+  /** Make the result continuable: the answer carries `responseId` (uses `/v1/responses`). Implied by `previous`. */
+  thread?: boolean
+  /**
+   * `responseId` of an earlier result: continue THAT thread. Only the last user message (the new request) is sent; system messages and history already live
+   * in the thread, so they are ignored. A thread the gateway cannot continue ⇒ `MgateError` code `thread_lost` (start again with the full context).
+   */
+  previous?: string
+}
+
+export interface JsonOptions<T> extends CallOptions, DeliveryOptions {
   /** JSON Schema (subset, see schema.ts) the value must satisfy */
   schema: object
   /** business rules of the caller (e.g. the skill's validator): an empty array = accepted */
@@ -44,7 +60,7 @@ export interface JsonOptions<T> extends CallOptions {
   rejectIdenticalTo?: string[]
 }
 
-export interface FilesOptions extends CallOptions {
+export interface FilesOptions extends CallOptions, DeliveryOptions {
   maxAttempts?: number
   /** refuse more paths than the built-in safety check does (they are listed in `rejected`) */
   accept?: (path: string) => boolean
@@ -58,5 +74,5 @@ export interface FilesOptions extends CallOptions {
 }
 
 export interface ChatResult { text: string; requestId: string; usage?: { input: number; output: number; estimated: true } }
-export interface JsonResult<T> { value: T; text: string; attempts: number }
-export interface FilesResult { files: Array<{ path: string; content: string }>; rejected: string[]; text: string; attempts: number; truncated: boolean }
+export interface JsonResult<T> { value: T; text: string; attempts: number; responseId?: string }
+export interface FilesResult { files: Array<{ path: string; content: string }>; rejected: string[]; text: string; attempts: number; truncated: boolean; responseId?: string }

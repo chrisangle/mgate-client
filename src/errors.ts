@@ -1,6 +1,8 @@
 export type MgateErrorCode =
   | 'tool_protocol_failed' | 'upstream_error' | 'truncated' | 'refused' | 'timeout' | 'network'
   | 'auth' | 'rate_limited' | 'quota_exhausted' | 'bad_request' | 'invalid_output'
+  /** `previous` points at a thread the gateway can no longer continue (unknown/foreign id, the account lost the thread): start again with the full context */
+  | 'thread_lost'
 
 export type AttemptReason = MgateErrorCode | 'schema_failed' | 'check_failed' | 'identical_to_previous'
 
@@ -58,6 +60,9 @@ export function errorFromGateway(status: number, body: unknown, opts: { retryAft
   if (status === 429) {
     if (gwCode === 'QUOTA_EXHAUSTED') return new MgateError('quota_exhausted', msg || 'The provider quota is exhausted.', { ...base, retryable: false })
     return new MgateError('rate_limited', msg || 'm-Gate is busy; retry later.', { ...base, retryable: true, ...withRa })
+  }
+  if (status === 404 && (gwCode === 'PREVIOUS_RESPONSE_NOT_FOUND' || gwCode === 'NOT_FOUND')) {
+    return new MgateError('thread_lost', msg || 'The earlier thread cannot be continued; start again with the full context.', { ...base, retryable: false })
   }
   if (gwCode === 'TOOL_PROTOCOL_FAILED' || gwCode === 'RESPONSE_FORMAT_FAILED') {
     return new MgateError('tool_protocol_failed', msg || 'The model did not follow the protocol after every attempt.', { ...base, retryable: true })

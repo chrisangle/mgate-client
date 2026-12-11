@@ -67,6 +67,10 @@ export async function startFakeMgate(script: FakeStep[] | ((req: RecordedRequest
       }
       send(() => {
         res.writeHead(200, { 'content-type': 'application/json' })
+        if ((req.url ?? '') === '/v1/responses') {
+          res.end(JSON.stringify({ id: `resp_fake_${rec.n}`, object: 'response', created_at: 1, status: 'completed', model: 'test-model', output: [{ id: `msg_fake_${rec.n}`, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: step.reply, annotations: [] }] }] }))
+          return
+        }
         res.end(JSON.stringify({ id: 'chatcmpl-fake', object: 'chat.completion', created: 1, model: 'test-model', choices: [{ index: 0, finish_reason: 'stop', logprobs: null, message: { role: 'assistant', content: step.reply } }] }))
       }, step.delayMs)
     })
@@ -81,22 +85,44 @@ export async function startFakeMgate(script: FakeStep[] | ((req: RecordedRequest
   }
 }
 
-/** The request contract of mgate-client (spec 2026-12-10-mgate-client-design.md): throws when a recorded request breaks it. */
-export function assertContractRequest(req: RecordedRequest, expect: { kind?: 'one-user-message' | 'passthrough' } = { kind: 'one-user-message' }): void {
+/**
+ * The request contract of mgate-client (spec 2026-12-10-mgate-client-design.md + 2026-12-11-responses-thread-design.md): throws when a recorded request breaks it.
+ * kind: 'one-user-message' (default; pasted, fresh thread), 'attached' (one user message = text + ONE `file` part), 'responses' (POST /v1/responses: input_text [+ input_file],
+ * optional previous_response_id), 'passthrough' (chat() with the caller's messages).
+ */
+export function assertContractRequest(req: RecordedRequest, expect: { kind?: 'one-user-message' | 'passthrough' | 'attached' | 'responses' } = { kind: 'one-user-message' }): void {
   const fail = (m: string): never => { throw new Error(`mgate-client contract: ${m}`) }
-  if (req.method !== 'POST' || req.path !== '/v1/chat/completions') fail(`POST /v1/chat/completions expected, got ${req.method} ${req.path}`)
+  const kind = expect.kind ?? 'one-user-message'
+  const wantPath = kind === 'responses' ? '/v1/responses' : '/v1/chat/completions'
+  if (req.method !== 'POST' || req.path !== wantPath) fail(`POST ${wantPath} expected, got ${req.method} ${req.path}`)
   if (!req.hasBearer) fail('Authorization: Bearer <key> is missing')
   if (!/^[0-9a-f-]{36}$/.test(req.headers['x-request-id'] ?? '')) fail('X-Request-Id (uuid) is missing')
   const b = req.body
   if (!b || typeof b !== 'object') fail('body is not JSON')
-  if (b.stream !== false) fail('stream must be false')
   if ('tools' in b || 'tool_choice' in b || 'response_format' in b) fail('tools / tool_choice / response_format must not be sent')
   const m = b.metadata
-  if (!m || m.mgate_fresh_thread !== 'true' || !/^\d+$/.test(String(m.mgate_first_token_secs))) fail('metadata.mgate_fresh_thread="true" and mgate_first_token_secs are required')
+  if (kind === 'responses') {
+    if (!m || !/^\d+$/.test(String(m.mgate_first_token_secs))) fail('metadata.mgate_first_token_secs is required')
+    const extraR = Object.keys(b).filter((k) => !['model', 'input', 'previous_response_id', 'store', 'metadata'].includes(k))
+    if (extraR.length) fail(`unexpected fields: ${extraR.join(', ')}`)
+    if (!Array.isArray(b.input) || b.input.length !== 1 || b.input[0].role !== 'user' || !Array.isArray(b.input[0].content)) fail('input must be ONE user message with a content array')
+    const parts = b.input[0].content as Array<{ type: string; file_data?: string; text?: unknown }>
+    if (parts[0]?.type !== 'input_text' || typeof parts[0].text !== 'string') fail('the first content part must be input_text')
+    if (parts.slice(1).some((p) => p.type !== 'input_file' || !/^data:text\/markdown;base64,/.test(p.file_data ?? ''))) fail('further parts must be input_file with a text/markdown data URL')
+    if (parts.length > 2) fail('at most ONE attached file')
+  } else {
+    if (b.stream !== false) fail('stream must be false')
+    if (!m || m.mgate_fresh_thread !== 'true' || !/^\d+$/.test(String(m.mgate_first_token_secs))) fail('metadata.mgate_fresh_thread="true" and mgate_first_token_secs are required')
+    const extra = Object.keys(b).filter((k) => !['model', 'stream', 'messages', 'metadata'].includes(k))
+    if (extra.length) fail(`unexpected fields: ${extra.join(', ')}`)
+    if (!Array.isArray(b.messages) || b.messages.length === 0) fail('messages is empty')
+    if (kind === 'one-user-message' && (b.messages.length !== 1 || b.messages[0].role !== 'user' || typeof b.messages[0].content !== 'string')) fail('exactly ONE user message is required')
+    if (kind === 'attached') {
+      const c = b.messages[0]?.content
+      if (b.messages.length !== 1 || b.messages[0].role !== 'user' || !Array.isArray(c) || c.length !== 2 || c[0].type !== 'text' || c[1].type !== 'file') fail('attached: ONE user message = [text, file]')
+      if (!/^data:text\/markdown;base64,/.test(c[1].file?.file_data ?? '')) fail('attached: file_data must be a text/markdown data URL')
+    }
+  }
   const secs = Number(m.mgate_first_token_secs)
   if (secs < 10 || secs > 180) fail('mgate_first_token_secs must be 10..180')
-  const extra = Object.keys(b).filter((k) => !['model', 'stream', 'messages', 'metadata'].includes(k))
-  if (extra.length) fail(`unexpected fields: ${extra.join(', ')}`)
-  if (!Array.isArray(b.messages) || b.messages.length === 0) fail('messages is empty')
-  if (expect.kind !== 'passthrough' && (b.messages.length !== 1 || b.messages[0].role !== 'user' || typeof b.messages[0].content !== 'string')) fail('exactly ONE user message is required')
 }

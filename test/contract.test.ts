@@ -47,3 +47,17 @@ test('the client never sends response_format or tools (the client-side loop owns
     assert.ok(!('response_format' in fake.requests[0]!.body) && !('tools' in fake.requests[0]!.body))
   } finally { await fake.close() }
 })
+
+test('the attachment limits and the file part the client sends are the contract\'s', async () => {
+  const { MAX_ATTACHMENT_BYTES } = await import('../src/client.js')
+  assert.equal(MAX_ATTACHMENT_BYTES, C.context_files.max_file_bytes)
+  assert.equal(C.context_files.max_files >= 1, true)
+  assert.ok(C.context_files.mime_types.includes('text/markdown'))
+  const fake = await startFakeMgate([{ reply: '@@write_file a\nx\n@@end' }])
+  try {
+    await createMgateClient({ baseUrl: fake.url, model: 'test-model', apiKey: 'k' }).files([{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }], { attach: true })
+    const part = fake.requests[0]!.body.messages[0].content[1]
+    assert.equal(part.type, 'file')
+    assert.ok(C.context_files.mime_types.includes(String(part.file.file_data).slice(5, String(part.file.file_data).indexOf(';'))))
+  } finally { await fake.close() }
+})
