@@ -11,7 +11,7 @@ TypeScript client for the **m-Gate** LLM gateway (an OpenAI-compatible `POST /v1
 Pinned by git tag (the tag's commit contains the built `dist/`; no build runs on install):
 
 ```
-pnpm add "mgate-client@git+https://github.com/chrisangle/mgate-client.git#v0.3.0"
+pnpm add "mgate-client@git+https://github.com/chrisangle/mgate-client.git#v0.3.1"
 ```
 
 ## Use
@@ -39,7 +39,7 @@ try { await mgate.chat(messages) } catch (e) { if (e instanceof MgateError && e.
 |---|---|
 | `chat(messages, opts?)` | `{ text, requestId }`: roles passed through, no retries. |
 | `json<T>(messages, { schema, check?, maxAttempts = 3, rejectIdenticalTo? })` | `{ value, text, attempts }`. Retried when the reply is cut, refused, not JSON, fails the schema, fails `check`, or is identical to an earlier reply. |
-| `files(messages, { maxAttempts = 3, accept?, rejectIdenticalTo?, allowText? })` | `{ files, rejected, text, attempts, truncated }`. A file counts as COMPLETE only with its own `@@end`; complete files survive a cut reply (`truncated: true`). Unsafe paths (absolute, `..`, backslashes, control characters, > 300 chars) and paths refused by `accept` land in `rejected`. With `allowText: true` a reply with NO envelope is a valid answer (a question, a closing sentence): `files` is `[]` and `text` is the reply; a broken envelope (cut, missing `@@end`, every path refused), a stray `@@write_file`/`@@end` line or a refusal is still retried (an empty reply is a retryable `upstream_error`). Without the flag a reply without an envelope is `invalid_output`. |
+| `files(messages, { maxAttempts = 3, accept?, rejectIdenticalTo?, allowText? })` | `{ files, rejected, text, attempts, truncated }`. A file counts as COMPLETE only with its own `@@end`; complete files survive a cut reply (`truncated: true`). Unsafe paths (absolute, `..`, backslashes, control characters, > 300 chars) and paths refused by `accept` land in `rejected`. With `allowText: true` a reply with NO envelope is a valid answer (a question, a closing sentence): `files` is `[]` and `text` is the reply; a broken envelope (cut, missing `@@end`, every path refused), a stray `@@write_file`/`@@end` line, a plain reply that talks about the `@@write_file` protocol, or a refusal is still retried (an empty reply is a retryable `upstream_error`). Without the flag a reply without an envelope is `invalid_output`. |
 
 Options: `baseUrl`, `apiKey`, `model` (all required), `fetch?`, `timeoutMs` (per attempt, default 600 000), `totalTimeoutMs` (all attempts, default `maxAttempts x timeoutMs`), `firstTokenSecs` (10..180, default 180). Per call: `signal?`, `onAttempt?` (one event per attempt with `attempt`, `maxAttempts`, `ms`, `reason?`, `requestId?`; never any content: use it to count real usage).
 

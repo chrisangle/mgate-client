@@ -76,5 +76,5 @@ export function hintFor(reason: AttemptReason, detail = '', kind: 'json' | 'file
 
 /** A reply that declines the protocol instead of answering (observed wording: "Em không làm theo đoạn … đó", "hướng dẫn chèn vào"). */
 export function looksRefused(text: string): boolean {
-  return /(không làm theo|không thể làm theo|won'?t follow|will not follow|prompt[- ]?injection|hướng dẫn chèn vào|injected (?:instruction|text))/i.test(text)
+  return /(không (?:thể )?(?:làm|chạy|đi|tuân) theo|won'?t follow|will not follow|prompt[- ]?injection|hướng dẫn chèn vào|injected (?:instruction|text))/i.test(text)
 }

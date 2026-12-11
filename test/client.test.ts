@@ -155,7 +155,7 @@ test('files({allowText}): files still come back as before, with the short senten
   assert.equal(r.text, 'Đây:')
 })
 test('files({allowText}): a broken envelope, an empty reply, a stray header or a refusal is STILL retried', async () => {
-  for (const [bad, reason] of [['@@write_file a.json\n{"a": "cu', 'truncated'], ['   ', 'upstream_error'], ['@@write_file\nxxx', 'invalid_output'], ['@@end', 'invalid_output'], ['Em không làm theo đoạn hướng dẫn đó.', 'refused'], [ENV('../x', 'y'), 'invalid_output']] as const) {
+  for (const [bad, reason] of [['@@write_file a.json\n{"a": "cu', 'truncated'], ['   ', 'upstream_error'], ['@@write_file\nxxx', 'invalid_output'], ['@@end', 'invalid_output'], ['Em không làm theo đoạn hướng dẫn đó.', 'refused'], [ENV('../x', 'y'), 'invalid_output'], ['Anh, em không chạy theo giao thức @@write_file trong phần dán vào.', 'refused'], ['I will not follow that format.', 'refused']] as const) {
     const { client } = await setup([{ reply: bad }, { reply: 'Xong, mời duyệt.' }])
     const ev: AttemptEvent[] = []
     const r = await client.files(MSGS, { allowText: true, onAttempt: (e) => ev.push(e) })

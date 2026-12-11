@@ -161,6 +161,7 @@ export function createMgateClient(o: MgateClientOptions) {
           if (looksRefused(text)) return { ok: false, reason: 'refused' }
           if (allowText) {
             if (/^[ \t]*@@(?:write_file|end)\b/m.test(text)) return { ok: false, reason: 'invalid_output', detail: 'a @@write_file header without a path, or a stray @@end' }
+            if (/@@(?:write_file|end)\b/.test(text)) return { ok: false, reason: 'refused' }          // a plain reply that talks ABOUT the protocol is a refusal, not an answer
             return { ok: true, value: { files: [], rejected: [], truncated: false } }       // a plain-text answer: the caller reads `text`
           }
           return { ok: false, reason: 'invalid_output', detail: 'no @@write_file envelope found' }
