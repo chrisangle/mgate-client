@@ -11,7 +11,7 @@ TypeScript client for the **m-Gate** LLM gateway (an OpenAI-compatible `POST /v1
 Pinned by git tag (the tag's commit contains the built `dist/`; no build runs on install):
 
 ```
-pnpm add "mgate-client@git+https://github.com/chrisangle/mgate-client.git#v0.4.0"
+pnpm add "mgate-client@git+https://github.com/chrisangle/mgate-client.git#v0.5.0"
 ```
 
 ## Use
@@ -55,7 +55,7 @@ To avoid resending the material on every turn, make the result continuable and c
 const first = await mgate.files(messages, { attach: true, thread: true })            // first.responseId
 const edit  = await mgate.files([{ role: 'user', content: 'Set the title to X, return the whole file' }], { previous: first.responseId })
 ```
-`thread: true` (and `previous`) use the gateway's `POST /v1/responses`: `responseId` is the OpenAI `response.id`, `previous` is `previous_response_id`. With `previous` only the LAST user message is sent (system messages and history already live in the thread) and every retry continues the same thread. The thread belongs to one provider account: when the gateway cannot continue it (unknown or foreign id, the account lost it) the call throws `MgateError` code `thread_lost` (not retryable): start again with the full context. The request shape is tested in `mgate-client/testing` (`assertContractRequest(req, { kind: 'attached' | 'responses' })`).
+`thread: true` (and `previous`) use the gateway's `POST /v1/responses` (called with `stream:true` and read as SSE: headers and `response.created` arrive at once and keepalive comments follow, so a proxy that cuts silent requests, e.g. Cloudflare at ~125 s, does not kill a long answer; an `error` event after the stream opened maps like any gateway error, a stream cut early is a retryable `network` error): `responseId` is the OpenAI `response.id`, `previous` is `previous_response_id`. With `previous` only the LAST user message is sent (system messages and history already live in the thread) and every retry continues the same thread. The thread belongs to one provider account: when the gateway cannot continue it (unknown or foreign id, the account lost it) the call throws `MgateError` code `thread_lost` (not retryable): start again with the full context. The request shape is tested in `mgate-client/testing` (`assertContractRequest(req, { kind: 'attached' | 'responses' })`).
 
 ### Errors
 

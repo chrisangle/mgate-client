@@ -308,3 +308,20 @@ test('default transport: a slow answer (headers after 1.2 s) is read normally', 
   const r = await client.chat([{ role: 'user', content: 'x' }])
   assert.equal(r.text, 'chậm mà chắc')
 })
+
+// ---------------- /v1/responses is read as SSE (stream:true) ----------------
+test('responses stream: an error event after the stream opened maps like a gateway error; a cut stream is a retryable network error', async () => {
+  for (const [code, want, retryable] of [['QUOTA_EXHAUSTED', 'quota_exhausted', false], ['PROVIDER_TIMEOUT', 'timeout', true], ['NOT_FOUND', 'thread_lost', false], ['UPSTREAM_ERROR', 'upstream_error', true]] as const) {
+    const { client } = await setup([{ sseError: { code, message: 'boom' } }])
+    await assert.rejects(client.files(MSGS, { thread: true, maxAttempts: 1 }), (e: unknown) => e instanceof MgateError && e.code === want && e.retryable === retryable, code)
+  }
+  const { client } = await setup([{ sseTruncated: true }, { sseTruncated: true }])
+  await assert.rejects(client.files(MSGS, { thread: true, maxAttempts: 2 }), (e: unknown) => e instanceof MgateError && e.code === 'network' && e.retryable && e.attempts === 2)
+})
+test('responses stream: the request asks for SSE and the result still carries the responseId of response.completed', async () => {
+  const { client, fake } = await setup([{ reply: ENV('a.md', 'x') }])
+  const r = await client.files(MSGS, { thread: true })
+  assert.equal(fake.requests[0]!.body.stream, true)
+  assert.equal(fake.requests[0]!.headers.accept, 'text/event-stream')
+  assert.equal(r.responseId, 'resp_fake_1')
+})

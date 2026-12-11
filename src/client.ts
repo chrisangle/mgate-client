@@ -39,6 +39,28 @@ export function createMgateClient(o: MgateClientOptions) {
   const responsesUrl = base + '/v1/responses'
   const secrets = [o.apiKey]
 
+  /** The SSE body of POST /v1/responses (stream:true): the answer is in `response.completed`; an `error` event is a failure after the stream opened (HTTP stayed 200). */
+  function readResponsesStream(raw: string, httpStatus: number, requestId: string): { text: string; requestId: string; responseId?: string } {
+    for (const block of raw.split(/\r?\n\r?\n/)) {
+      const name = /^event: (.+)$/m.exec(block)?.[1]?.trim()
+      const dataLine = /^data: (.+)$/m.exec(block)?.[1]
+      if (!name || !dataLine) continue
+      let data: any
+      try { data = JSON.parse(dataLine) } catch { continue }
+      if (name === 'response.completed') {
+        const text = data?.response?.output?.[0]?.content?.[0]?.text
+        if (typeof text !== 'string' || !text.trim()) throw new MgateError('upstream_error', 'm-Gate returned an empty answer.', { retryable: true, status: httpStatus, requestId })
+        return { text, requestId, ...(typeof data?.response?.id === 'string' ? { responseId: data.response.id } : {}) }
+      }
+      if (name === 'error') {
+        const code = String(data?.code ?? '').toUpperCase()
+        const status = code === 'QUOTA_EXHAUSTED' || code === 'QUEUE_FULL' ? 429 : code === 'PROVIDER_TIMEOUT' || code === 'GENERATION_TIMEOUT' ? 504 : code === 'NOT_FOUND' || code === 'PREVIOUS_RESPONSE_NOT_FOUND' ? 404 : code === 'UNAUTHORIZED' || code === 'PROVIDER_AUTH' ? 401 : code === 'KEY_RESTRICTED' ? 403 : 502
+        throw errorFromGateway(status, { error: { code, message: data?.message } }, { requestId, secrets })
+      }
+    }
+    throw new MgateError('network', 'The stream from m-Gate ended before the answer was complete.', { retryable: true, requestId })
+  }
+
   /** ONE request. Everything that is not a good answer is thrown as a MgateError (never carrying the key, the prompt or the reply). */
   async function requestOnce(turn: Turn | Msg[], timeout: number, signal?: AbortSignal): Promise<{ text: string; requestId: string; responseId?: string }> {
     const requestId = randomUUID()
@@ -53,6 +75,7 @@ export function createMgateClient(o: MgateClientOptions) {
         input: [{ role: 'user', content: [{ type: 'input_text', text: t.text }, ...(fileData ? [{ type: 'input_file', filename: 'material.md', file_data: fileData }] : [])] }],
         ...(t.previous !== undefined ? { previous_response_id: t.previous } : {}),
         store: true,
+        stream: true,        // SSE: header + events arrive at once, so a proxy that cuts silent requests (Cloudflare ~125 s) keeps the connection
         metadata: { mgate_first_token_secs: String(firstTokenSecs) },
       }
     } else if (t) {
@@ -73,7 +96,7 @@ export function createMgateClient(o: MgateClientOptions) {
       try {
         res = await fetchFn(viaResponses ? responsesUrl : url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}`, 'x-request-id': requestId },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}`, 'x-request-id': requestId, ...(viaResponses ? { accept: 'text/event-stream' } : {}) },
           body: JSON.stringify(body),
           signal: ac.signal,
         })
@@ -83,6 +106,7 @@ export function createMgateClient(o: MgateClientOptions) {
         if (signal?.aborted) throw new MgateError('network', 'The request was aborted by the caller.', { requestId })
         throw new MgateError('network', 'Network error talking to m-Gate.', { retryable: true, requestId })
       }
+      if (viaResponses && res.ok && /text\/event-stream/i.test(res.headers.get('content-type') ?? '')) return readResponsesStream(raw, res.status, requestId)
       let parsed: unknown
       try { parsed = JSON.parse(raw) } catch { parsed = undefined }
       if (!res.ok) throw errorFromGateway(res.status, parsed, { retryAfter: res.headers.get('retry-after'), requestId, secrets })

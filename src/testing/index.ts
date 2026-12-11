@@ -11,6 +11,7 @@ export type FakeStep =
   | { reply: string; delayMs?: number }                                            // 200 chat.completion with this text
   | { http: number; code?: string; message?: string; headers?: Record<string, string>; delayMs?: number }   // gateway-shaped error
   | { hang: true }                                                                  // accepts the request and never answers (timeout tests)
+  | { sseTruncated: true }                                                           // POST /v1/responses stream:true: the connection ends after response.created (no completed)
   | { sseError: { code: string; message: string } }                                 // 200 text/event-stream: role chunk, keepalive, then {"error":…} and close (what a streaming client sees)
 
 export interface RecordedRequest {
@@ -51,6 +52,20 @@ export async function startFakeMgate(script: FakeStep[] | ((req: RecordedRequest
         return
       }
       if ('hang' in step) return
+      const isResponsesStream = (req.url ?? '') === '/v1/responses' && body?.stream === true
+      if ('sseTruncated' in step) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_pending_x","status":"in_progress"},"sequence_number":0}\n\n')
+        return
+      }
+      if ('sseError' in step && isResponsesStream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_pending_x","status":"in_progress"},"sequence_number":0}\n\n')
+        res.write(': keepalive\n\n')
+        res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', code: step.sseError.code, message: step.sseError.message, param: null, sequence_number: 1 })}\n\n`)
+        res.end(`event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response: { id: 'resp_pending_x', status: 'failed' }, sequence_number: 2 })}\n\n`)
+        return
+      }
       if ('sseError' in step) {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write('data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n')
@@ -66,7 +81,15 @@ export async function startFakeMgate(script: FakeStep[] | ((req: RecordedRequest
         return
       }
       send(() => {
-        res.writeHead(200, { 'content-type': 'application/json' })
+        if (!isResponsesStream) res.writeHead(200, { 'content-type': 'application/json' })
+        if (isResponsesStream) {
+          const resp = { id: `resp_fake_${rec.n}`, object: 'response', created_at: 1, status: 'completed', model: 'test-model', output: [{ id: `msg_fake_${rec.n}`, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: step.reply, annotations: [] }] }] }
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_pending_x","status":"in_progress"},"sequence_number":0}\n\n')
+          res.write(': keepalive\n\n')
+          res.end(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: resp, sequence_number: 1 })}\n\n`)
+          return
+        }
         if ((req.url ?? '') === '/v1/responses') {
           res.end(JSON.stringify({ id: `resp_fake_${rec.n}`, object: 'response', created_at: 1, status: 'completed', model: 'test-model', output: [{ id: `msg_fake_${rec.n}`, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: step.reply, annotations: [] }] }] }))
           return
@@ -103,7 +126,8 @@ export function assertContractRequest(req: RecordedRequest, expect: { kind?: 'on
   const m = b.metadata
   if (kind === 'responses') {
     if (!m || !/^\d+$/.test(String(m.mgate_first_token_secs))) fail('metadata.mgate_first_token_secs is required')
-    const extraR = Object.keys(b).filter((k) => !['model', 'input', 'previous_response_id', 'store', 'metadata'].includes(k))
+    if (b.stream !== true) fail('/v1/responses must be called with stream:true (SSE keeps the connection alive behind proxies that cut silent requests)')
+    const extraR = Object.keys(b).filter((k) => !['model', 'input', 'previous_response_id', 'store', 'stream', 'metadata'].includes(k))
     if (extraR.length) fail(`unexpected fields: ${extraR.join(', ')}`)
     if (!Array.isArray(b.input) || b.input.length !== 1 || b.input[0].role !== 'user' || !Array.isArray(b.input[0].content)) fail('input must be ONE user message with a content array')
     const parts = b.input[0].content as Array<{ type: string; file_data?: string; text?: unknown }>
