@@ -297,3 +297,14 @@ test('constructor validates baseUrl, apiKey and model', () => {
   assert.throws(() => createMgateClient({ baseUrl: 'localhost', model: 'test-model', apiKey: 'k' }), MgateError)
   assert.throws(() => createMgateClient({ baseUrl: 'http://x', model: 'test-model', apiKey: '' }), MgateError)
 })
+
+// ---------------- default transport ----------------
+test('default transport: no 300 s header limit of undici (the client\'s own timeouts apply); an aborted call is a timeout, not a hang', async () => {
+  const { client } = await setup([{ hang: true }], { timeoutMs: 400 })
+  await assert.rejects(client.chat([{ role: 'user', content: 'x' }]), (e: unknown) => e instanceof MgateError && e.code === 'timeout')
+})
+test('default transport: a slow answer (headers after 1.2 s) is read normally', async () => {
+  const { client } = await setup([{ reply: 'chậm mà chắc', delayMs: 1200 }])
+  const r = await client.chat([{ role: 'user', content: 'x' }])
+  assert.equal(r.text, 'chậm mà chắc')
+})

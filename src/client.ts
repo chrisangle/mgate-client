@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { parseEnvelope } from './envelope.js'
 import { errorFromGateway, MgateError, type AttemptReason, type MgateErrorCode } from './errors.js'
 import { extractJson } from './extract.js'
+import { nodeFetch } from './transport.js'
 import { filesPrompt, filesPromptDirect, hintFor, jsonPrompt, jsonPromptDirect, lastRequest, looksRefused, renderAttachment } from './prompt.js'
 import { checkSchema } from './schema.js'
 import type { AttemptEvent, CallOptions, ChatResult, DeliveryOptions, FilesOptions, FilesResult, JsonOptions, JsonResult, MgateClientOptions, Msg } from './types.js'
@@ -26,7 +27,7 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; reason: AttemptReason; d
 export function createMgateClient(o: MgateClientOptions) {
   if (!o.baseUrl || !/^https?:\/\//.test(o.baseUrl)) throw new MgateError('bad_request', 'baseUrl must be an http(s) URL.')
   if (!o.apiKey) throw new MgateError('bad_request', 'apiKey is required.')
-  const fetchFn = o.fetch ?? fetch
+  const fetchFn = o.fetch ?? (nodeFetch as unknown as typeof fetch)
   const sleep = o.sleep ?? realSleep
   if (!o.model || typeof o.model !== 'string') throw new MgateError('bad_request', 'model is required (the model name the gateway lists).')
   const model = o.model
